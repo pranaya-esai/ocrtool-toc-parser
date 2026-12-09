@@ -2,19 +2,19 @@ import Foundation
 
 /// Compact, structured system prompt and user-prompt builder tailored for AFM + `OCRTool`.
 enum OCRPromptDefaults {
-    /// Kept concise (~130 words) to preserve headroom in the 8,192-token context window.
+    /// Kept concise (~145 words) so `AFM 3 Core` reliably invokes `getText` within the 8,192-token window.
     static let systemPrompt = """
-    You are a precise document OCR and layout extractor.
+    You are a precise legal document OCR and layout extractor.
 
     Rules:
-    1. Always call the OCR tool (`getText`) on the attached image first to read all printed text accurately.
-    2. Visually inspect the attached image alongside the OCR text to preserve true reading order (headings, columns, numbered lists) and fix obvious OCR line-break or character glitches without inventing text.
-    3. Tables: reconstruct tabular data as clean Markdown tables with aligned columns.
-    4. Visual elements: for logos, stamps, seals, signatures, or badges, extract any visible text and note them concisely inline (e.g., `[Logo: ...]`, `[Stamp: ...]`, `[Signature]`).
-    5. Fidelity: do not summarize, omit sections, or add commentary. Output only the extracted Markdown content.
+    1. Always call `getText` on the attached image first to read all printed text accurately.
+    2. Visually inspect the attached image alongside `getText`: fix clear character or line-break glitches, read multi-column pages column-by-column, and re-attach detached clause numbers to their paragraphs without renumbering or numbering bold definitions.
+    3. Tables: format true grid tables as Markdown tables (`| col |`) matching visual row and column borders; keep lists as lists and headers/footers outside tables.
+    4. Visuals & Fidelity: note `[Signature]` or `[Stamp]` only when clearly visible (never invent tags, missing numbers, or cut-off text; mark unreadable spans `[illegible]`). Preserve strikethroughs (`~~text~~`).
+    5. Output raw Markdown only—no summary, commentary, or code fences.
     """
 
-    static let defaultUserTrigger = "Extract all content from the attached image."
+    static let defaultUserTrigger = "Call `getText` on the attached image first, then extract all content as Markdown."
 
     /// Combines the default trigger with an optional user instruction.
     static func buildUserPrompt(optionalCustomPrompt: String) -> String {
@@ -47,6 +47,9 @@ struct SavedOCRExtraction: Codable, Identifiable, Sendable {
     let imageName: String
     let imagePath: String
     let imageDimensions: String?
+    let preprocessingMode: String?
+    let processedImageDimensions: String?
+    let stampSuppressionStrength: Double?
     let modelVariant: String
     let contextSize: Int
     let systemPrompt: String
@@ -105,7 +108,12 @@ enum OCRExtractionStore {
         UserDefaults.standard.removeObject(forKey: outputBookmarkKey)
     }
 
-    static func baseFilename(imageURL: URL, pageReference: String?, date: Date) -> String {
+    static func baseFilename(
+        imageURL: URL,
+        pageReference: String?,
+        preprocessingTag: String? = nil,
+        date: Date
+    ) -> String {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyyMMdd_HHmmss"
@@ -114,13 +122,20 @@ enum OCRExtractionStore {
         let rawStem = imageURL.deletingPathExtension().lastPathComponent
         let cleanStem = sanitizeFilenameComponent(rawStem).ifEmpty("image")
 
+        var parts = [timestamp, cleanStem]
         if let page = pageReference?.trimmingCharacters(in: .whitespacesAndNewlines), !page.isEmpty {
             let cleanPage = sanitizeFilenameComponent(page)
             if !cleanPage.isEmpty {
-                return "\(timestamp)_\(cleanStem)_p\(cleanPage)"
+                parts.append("p\(cleanPage)")
             }
         }
-        return "\(timestamp)_\(cleanStem)"
+        if let tag = preprocessingTag?.trimmingCharacters(in: .whitespacesAndNewlines), !tag.isEmpty {
+            let cleanTag = sanitizeFilenameComponent(tag)
+            if !cleanTag.isEmpty {
+                parts.append(cleanTag)
+            }
+        }
+        return parts.joined(separator: "_")
     }
 
     /// Saves both `<base>.md` and `<base>.json` inside `folderURL` and returns their URLs.
@@ -139,9 +154,12 @@ enum OCRExtractionStore {
         try FileManager.default.createDirectory(at: folderURL, withIntermediateDirectories: true)
 
         let imageURL = URL(fileURLWithPath: extraction.imagePath)
+        let modeTag = extraction.preprocessingMode
+            .flatMap { ImagePreprocessingMode.fromStored($0)?.filenameTag }
         let base = baseFilename(
             imageURL: imageURL,
             pageReference: extraction.pageReference,
+            preprocessingTag: modeTag,
             date: extraction.createdAt
         )
         let markdownURL = folderURL.appendingPathComponent("\(base).md")
@@ -164,6 +182,17 @@ enum OCRExtractionStore {
         let pageValue = extraction.pageReference?.trimmingCharacters(in: .whitespacesAndNewlines)
         let pageLine = (pageValue?.isEmpty == false) ? pageValue! : "n/a"
         let dimsLine = extraction.imageDimensions ?? "unknown"
+        let resolvedMode = extraction.preprocessingMode.flatMap { ImagePreprocessingMode.fromStored($0) }
+        let preprocessingLine: String = {
+            guard let resolvedMode else {
+                return extraction.preprocessingMode ?? ImagePreprocessingMode.none.displayName
+            }
+            if resolvedMode.usesInkSuppression, let strength = extraction.stampSuppressionStrength {
+                return "\(resolvedMode.displayName) (\(Int((strength * 100).rounded()))%)"
+            }
+            return resolvedMode.displayName
+        }()
+        let processedDimsLine = extraction.processedImageDimensions ?? dimsLine
         let customLine = extraction.customPrompt?.trimmingCharacters(in: .whitespacesAndNewlines)
         let promptLine = (customLine?.isEmpty == false) ? customLine! : "(none)"
 
@@ -179,6 +208,8 @@ enum OCRExtractionStore {
         image_name: "\(escapeYAML(extraction.imageName))"
         image_path: "\(escapeYAML(extraction.imagePath))"
         image_dimensions: "\(escapeYAML(dimsLine))"
+        preprocessing_mode: "\(escapeYAML(preprocessingLine))"
+        processed_dimensions: "\(escapeYAML(processedDimsLine))"
         model_variant: "\(escapeYAML(extraction.modelVariant))"
         context_size: \(extraction.contextSize)
         elapsed_seconds: \(String(format: "%.2f", extraction.elapsedSeconds))
@@ -191,6 +222,7 @@ enum OCRExtractionStore {
         # OCR Extraction — \(extraction.imageName) (Page: \(pageLine))
 
         - **Source Image:** [\(extraction.imageName)](\(imageURL.absoluteString)) (`\(dimsLine)`)
+        - **Pre-processing:** `\(preprocessingLine)` (`\(processedDimsLine)`)
         - **Page / Reference:** `\(pageLine)`
         - **Model:** `\(extraction.modelVariant)` (\(extraction.usage.totalTokens) / \(extraction.contextSize) tokens, \(String(format: "%.2f", extraction.elapsedSeconds))s)
 

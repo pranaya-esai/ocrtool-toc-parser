@@ -60,7 +60,33 @@ final class OCRDiagnosticsViewModel {
     var systemPromptTokenCount: Int?
     var selectedImageURL: URL?
     var selectedImage: NSImage?
+    var previewImage: NSImage?
     var imageDimensions: String?
+    var processedImageDimensions: String?
+    var preprocessingMode: ImagePreprocessingMode = .none {
+        didSet {
+            if preprocessingMode != .none {
+                lastActivePreprocessingMode = preprocessingMode
+            }
+            if oldValue != preprocessingMode {
+                if preprocessingMode != .none {
+                    showPreprocessedPreview = true
+                }
+                schedulePreviewRefresh()
+            }
+        }
+    }
+    var stampSuppressionStrength: Double = 0.90 {
+        didSet {
+            if abs(oldValue - stampSuppressionStrength) > 0.001,
+               preprocessingMode.usesInkSuppression {
+                showPreprocessedPreview = true
+                schedulePreviewRefresh()
+            }
+        }
+    }
+    var showPreprocessedPreview: Bool = true
+    var isPreprocessing = false
     var pageReference: String = ""
     var optionalCustomPrompt: String = ""
     var autoSaveEnabled: Bool = true
@@ -69,6 +95,41 @@ final class OCRDiagnosticsViewModel {
     var result: OCRRunResult?
     var errorMessage: String?
     var saveStatusMessage: String?
+
+    @ObservationIgnored
+    private var lastActivePreprocessingMode: ImagePreprocessingMode = .clarity
+    @ObservationIgnored
+    private var previewTask: Task<Void, Never>?
+    @ObservationIgnored
+    private var previewNeedsRefresh = false
+
+    var isPreprocessingEnabled: Bool {
+        get { preprocessingMode != .none }
+        set {
+            if newValue {
+                if preprocessingMode == .none {
+                    preprocessingMode = lastActivePreprocessingMode
+                }
+            } else {
+                preprocessingMode = .none
+            }
+        }
+    }
+
+    var activeFilterPreset: ImagePreprocessingMode {
+        get { preprocessingMode == .none ? lastActivePreprocessingMode : preprocessingMode }
+        set {
+            lastActivePreprocessingMode = newValue
+            preprocessingMode = newValue
+        }
+    }
+
+    var displayedImage: NSImage? {
+        if preprocessingMode != .none, showPreprocessedPreview, let previewImage {
+            return previewImage
+        }
+        return selectedImage
+    }
 
     var effectiveOutputFolderURL: URL? {
         customOutputFolderURL ?? (try? OCRExtractionStore.defaultContainerOutputFolder())
@@ -113,9 +174,14 @@ final class OCRDiagnosticsViewModel {
     }
 
     func selectImage(url: URL) {
+        previewTask?.cancel()
+        previewTask = nil
+        previewNeedsRefresh = false
         errorMessage = nil
         saveStatusMessage = nil
         result = nil
+        previewImage = nil
+        processedImageDimensions = nil
 
         let didAccess = url.startAccessingSecurityScopedResource()
         defer {
@@ -135,6 +201,80 @@ final class OCRDiagnosticsViewModel {
             imageDimensions = "\(rep.pixelsWide) × \(rep.pixelsHigh) px"
         } else {
             imageDimensions = "\(Int(image.size.width)) × \(Int(image.size.height)) pt"
+        }
+
+        schedulePreviewRefresh()
+    }
+
+    private func schedulePreviewRefresh() {
+        guard selectedImageURL != nil, preprocessingMode != .none else {
+            previewTask?.cancel()
+            previewTask = nil
+            previewNeedsRefresh = false
+            isPreprocessing = false
+            previewImage = nil
+            processedImageDimensions = nil
+            return
+        }
+
+        if previewTask != nil {
+            previewNeedsRefresh = true
+            return
+        }
+
+        previewTask = Task {
+            await runPreviewLoop()
+        }
+    }
+
+    private func runPreviewLoop() async {
+        defer {
+            previewTask = nil
+            isPreprocessing = false
+        }
+
+        repeat {
+            previewNeedsRefresh = false
+            guard let imageURL = selectedImageURL, preprocessingMode != .none else {
+                previewImage = nil
+                processedImageDimensions = nil
+                return
+            }
+
+            let mode = preprocessingMode
+            let strength = stampSuppressionStrength
+            isPreprocessing = true
+
+            await renderPreviewOnce(url: imageURL, mode: mode, strength: strength)
+        } while previewNeedsRefresh && !Task.isCancelled
+    }
+
+    private func renderPreviewOnce(url imageURL: URL, mode: ImagePreprocessingMode, strength: Double) async {
+        let didAccess = imageURL.startAccessingSecurityScopedResource()
+        defer {
+            if didAccess {
+                imageURL.stopAccessingSecurityScopedResource()
+            }
+        }
+
+        do {
+            let processed = try await ImagePreprocessor.processImage(
+                at: imageURL,
+                mode: mode,
+                stampSuppressionStrength: strength
+            )
+            guard !Task.isCancelled else { return }
+
+            let size = NSSize(width: processed.pixelWidth, height: processed.pixelHeight)
+            previewImage = NSImage(cgImage: processed.cgImage, size: size)
+            processedImageDimensions = processed.dimensionsDescription
+        } catch is CancellationError {
+            return
+        } catch {
+            guard !Task.isCancelled else { return }
+            previewImage = nil
+            processedImageDimensions = nil
+            errorMessage = "Pre-processing preview failed: \(error.localizedDescription)"
         }
     }
 
@@ -171,7 +311,38 @@ final class OCRDiagnosticsViewModel {
             }
         }
 
+        var temporaryPreprocessedURL: URL?
+        defer {
+            if let temporaryPreprocessedURL {
+                try? FileManager.default.removeItem(at: temporaryPreprocessedURL)
+            }
+        }
+
         do {
+            let activeMode = preprocessingMode
+            let activeStrength = stampSuppressionStrength
+            let effectiveImageURL: URL
+            let effectiveProcessedDimensions: String?
+
+            if activeMode == .none {
+                effectiveImageURL = imageURL
+                effectiveProcessedDimensions = imageDimensions
+            } else {
+                let processed = try await ImagePreprocessor.processImage(
+                    at: imageURL,
+                    mode: activeMode,
+                    stampSuppressionStrength: activeStrength
+                )
+                let tempURL = try ImagePreprocessor.writeTemporaryPNG(from: processed.cgImage)
+                temporaryPreprocessedURL = tempURL
+                effectiveImageURL = tempURL
+                effectiveProcessedDimensions = processed.dimensionsDescription
+
+                let size = NSSize(width: processed.pixelWidth, height: processed.pixelHeight)
+                previewImage = NSImage(cgImage: processed.cgImage, size: size)
+                processedImageDimensions = processed.dimensionsDescription
+            }
+
             let ocrTool = OCRTool()
             let session = LanguageModelSession(
                 model: .default,
@@ -181,9 +352,10 @@ final class OCRDiagnosticsViewModel {
 
             let clock = ContinuousClock()
             let start = clock.now
-            let response = try await session.respond {
+            let options = GenerationOptions(temperature: 0.0)
+            let response = try await session.respond(options: options) {
                 effectivePrompt
-                Attachment(imageURL: imageURL).label("document")
+                Attachment(imageURL: effectiveImageURL).label("document")
             }
             let elapsed = start.duration(to: clock.now)
             let elapsedSeconds = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
@@ -218,6 +390,9 @@ final class OCRDiagnosticsViewModel {
                 imageName: imageURL.lastPathComponent,
                 imagePath: imageURL.path,
                 imageDimensions: imageDimensions,
+                preprocessingMode: activeMode.rawValue,
+                processedImageDimensions: effectiveProcessedDimensions,
+                stampSuppressionStrength: activeMode.usesInkSuppression ? activeStrength : nil,
                 modelVariant: diagnostics.variantName,
                 contextSize: diagnostics.contextSize,
                 systemPrompt: OCRPromptDefaults.systemPrompt,
@@ -274,9 +449,12 @@ final class OCRDiagnosticsViewModel {
         let panel = NSSavePanel()
         panel.canCreateDirectories = true
         let imageURL = URL(fileURLWithPath: extraction.imagePath)
+        let modeTag = extraction.preprocessingMode
+            .flatMap { ImagePreprocessingMode.fromStored($0)?.filenameTag }
         let base = OCRExtractionStore.baseFilename(
             imageURL: imageURL,
             pageReference: extraction.pageReference,
+            preprocessingTag: modeTag,
             date: extraction.createdAt
         )
 
