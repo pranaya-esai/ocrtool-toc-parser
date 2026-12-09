@@ -22,10 +22,11 @@ struct ContentView: View {
             Divider()
             HSplitView {
                 leftPane
-                    .frame(minWidth: 340, idealWidth: 400)
+                    .frame(minWidth: 340, idealWidth: 400, maxHeight: .infinity)
                 rightPane
-                    .frame(minWidth: 460, idealWidth: 560)
+                    .frame(minWidth: 460, idealWidth: 560, maxHeight: .infinity)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(minWidth: 900, minHeight: 640)
         .onAppear {
@@ -138,27 +139,52 @@ struct ContentView: View {
                         .truncationMode(.middle)
                     Spacer()
                     if let dims = viewModel.imageDimensions {
-                        Text(dims)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                        if viewModel.preprocessingMode != .none,
+                           let processedDims = viewModel.processedImageDimensions,
+                           processedDims != dims {
+                            Text("\(dims) → \(processedDims)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            Text(dims)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                 }
             }
 
+            preprocessingControls
+
             Group {
-                if let image = viewModel.selectedImage {
+                if let image = viewModel.displayedImage {
                     ScrollView([.horizontal, .vertical]) {
                         Image(nsImage: image)
                             .resizable()
                             .scaledToFit()
                             .frame(maxWidth: .infinity)
                     }
+                    .frame(maxWidth: .infinity, minHeight: 220, maxHeight: .infinity)
                     .background(Color(nsColor: .textBackgroundColor))
                     .clipShape(RoundedRectangle(cornerRadius: 8))
                     .overlay(
                         RoundedRectangle(cornerRadius: 8)
                             .stroke(.separator, lineWidth: 1)
                     )
+                    .overlay(alignment: .topTrailing) {
+                        if viewModel.isPreprocessing && viewModel.previewImage == nil {
+                            HStack(spacing: 6) {
+                                ProgressView()
+                                    .controlSize(.small)
+                                Text("Applying filter…")
+                                    .font(.caption2.weight(.medium))
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(.regularMaterial, in: Capsule())
+                            .padding(8)
+                        }
+                    }
                 } else {
                     ContentUnavailableView(
                         "No Image Selected",
@@ -222,6 +248,62 @@ struct ContentView: View {
             outputPersistenceControls
         }
         .padding(16)
+    }
+
+    private var preprocessingControls: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Toggle("Pre-processing", isOn: $viewModel.isPreprocessingEnabled)
+                    .font(.caption.weight(.medium))
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+
+                if viewModel.isPreprocessing {
+                    ProgressView()
+                        .controlSize(.mini)
+                }
+
+                Spacer()
+
+                if viewModel.isPreprocessingEnabled {
+                    Picker("Preview", selection: $viewModel.showPreprocessedPreview) {
+                        Text("Original").tag(false)
+                        Text("Live Filter").tag(true)
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .controlSize(.small)
+                    .frame(width: 150)
+                }
+            }
+
+            if viewModel.isPreprocessingEnabled {
+                Picker("Filter", selection: $viewModel.activeFilterPreset) {
+                    Text("Clarity").tag(ImagePreprocessingMode.clarity)
+                    Text("Ink Suppression").tag(ImagePreprocessingMode.inkSuppression)
+                    Text("Clarity + Ink").tag(ImagePreprocessingMode.clarityAndInkSuppression)
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .controlSize(.small)
+            }
+
+            if viewModel.preprocessingMode.usesInkSuppression {
+                HStack(spacing: 8) {
+                    Text("Ink Fade")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    Slider(value: $viewModel.stampSuppressionStrength, in: 0.50...1.0, step: 0.01)
+                        .controlSize(.small)
+                    Text("\(Int((viewModel.stampSuppressionStrength * 100).rounded()))%")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .frame(width: 34, alignment: .trailing)
+                }
+            }
+        }
+        .padding(8)
+        .background(.quaternary.opacity(0.25), in: RoundedRectangle(cornerRadius: 8))
     }
 
     private var outputPersistenceControls: some View {
@@ -313,6 +395,7 @@ struct ContentView: View {
                             systemImage: "wrench.and.screwdriver",
                             description: Text("The model did not invoke OCRTool for this prompt.")
                         )
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else {
                         textOutputView(result.extraction.rawToolOutputs.joined(separator: "\n\n---\n\n"))
                     }
@@ -333,6 +416,7 @@ struct ContentView: View {
                     systemImage: "text.viewfinder",
                     description: Text("Select an image, optionally enter a Page / Ref or custom prompt, and click “Run OCRTool”.")
                 )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .padding(16)
@@ -362,6 +446,17 @@ struct ContentView: View {
                         GridRow {
                             Text("Source Image").foregroundStyle(.secondary)
                             Text("\(result.extraction.imageName) (\(result.extraction.imageDimensions ?? "unknown"))")
+                        }
+                        GridRow {
+                            Text("Pre-processing").foregroundStyle(.secondary)
+                            Text(formattedPreprocessing(for: result.extraction))
+                        }
+                        if let processedDims = result.extraction.processedImageDimensions,
+                           processedDims != result.extraction.imageDimensions {
+                            GridRow {
+                                Text("Processed Size").foregroundStyle(.secondary)
+                                Text(processedDims)
+                            }
                         }
                         GridRow {
                             Text("Page / Ref").foregroundStyle(.secondary)
@@ -421,6 +516,18 @@ struct ContentView: View {
                 }
             }
         }
+    }
+
+    private func formattedPreprocessing(for extraction: SavedOCRExtraction) -> String {
+        guard let rawMode = extraction.preprocessingMode else {
+            return ImagePreprocessingMode.none.displayName
+        }
+        let resolved = ImagePreprocessingMode.fromStored(rawMode)
+        let label = resolved?.displayName ?? rawMode
+        if resolved?.usesInkSuppression == true, let strength = extraction.stampSuppressionStrength {
+            return "\(label) (\(Int((strength * 100).rounded()))%)"
+        }
+        return label
     }
 }
 
