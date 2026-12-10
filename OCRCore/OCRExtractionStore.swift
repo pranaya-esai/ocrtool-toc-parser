@@ -59,6 +59,61 @@ struct SavedOCRExtraction: Codable, Identifiable, Sendable {
     let toolCalls: [SavedToolCall]
     let rawToolOutputs: [String]
     let finalResponse: String
+    let documentRunID: UUID?
+    let pageNumber: Int?
+    let totalPages: Int?
+    let tileIndex: Int?
+    let printedPageLabel: String?
+
+    init(
+        id: UUID,
+        createdAt: Date,
+        pageReference: String?,
+        imageName: String,
+        imagePath: String,
+        imageDimensions: String?,
+        preprocessingMode: String?,
+        processedImageDimensions: String?,
+        stampSuppressionStrength: Double?,
+        modelVariant: String,
+        contextSize: Int,
+        systemPrompt: String,
+        customPrompt: String?,
+        elapsedSeconds: Double,
+        usage: SavedUsage,
+        toolCalls: [SavedToolCall],
+        rawToolOutputs: [String],
+        finalResponse: String,
+        documentRunID: UUID? = nil,
+        pageNumber: Int? = nil,
+        totalPages: Int? = nil,
+        tileIndex: Int? = nil,
+        printedPageLabel: String? = nil
+    ) {
+        self.id = id
+        self.createdAt = createdAt
+        self.pageReference = pageReference
+        self.imageName = imageName
+        self.imagePath = imagePath
+        self.imageDimensions = imageDimensions
+        self.preprocessingMode = preprocessingMode
+        self.processedImageDimensions = processedImageDimensions
+        self.stampSuppressionStrength = stampSuppressionStrength
+        self.modelVariant = modelVariant
+        self.contextSize = contextSize
+        self.systemPrompt = systemPrompt
+        self.customPrompt = customPrompt
+        self.elapsedSeconds = elapsedSeconds
+        self.usage = usage
+        self.toolCalls = toolCalls
+        self.rawToolOutputs = rawToolOutputs
+        self.finalResponse = finalResponse
+        self.documentRunID = documentRunID
+        self.pageNumber = pageNumber
+        self.totalPages = totalPages
+        self.tileIndex = tileIndex
+        self.printedPageLabel = printedPageLabel
+    }
 }
 
 enum OCRExtractionStore {
@@ -200,9 +255,20 @@ enum OCRExtractionStore {
             ? "(No OCRTool output recorded)"
             : extraction.rawToolOutputs.joined(separator: "\n\n---\n\n")
 
+        var optionalFrontmatter = ""
+        if let runID = extraction.documentRunID {
+            optionalFrontmatter += "\ndocument_run_id: \(runID.uuidString)"
+        }
+        if let pageNumber = extraction.pageNumber {
+            optionalFrontmatter += "\npage_number: \(pageNumber)"
+        }
+        if let totalPages = extraction.totalPages {
+            optionalFrontmatter += "\ntotal_pages: \(totalPages)"
+        }
+
         return """
         ---
-        id: \(extraction.id.uuidString)
+        id: \(extraction.id.uuidString)\(optionalFrontmatter)
         created_at: \(iso)
         page_reference: "\(escapeYAML(pageLine))"
         image_name: "\(escapeYAML(extraction.imageName))"

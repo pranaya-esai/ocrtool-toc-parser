@@ -19,6 +19,7 @@
 /* Begin PBXFileReference section */
 		A10000040000000000000001 /* OCRTool.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = OCRTool.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A10000040000000000000002 /* OCRToolTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = OCRToolTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		A10000040000000000000003 /* OCRToolCLI */ = {isa = PBXFileReference; explicitFileType = "compiled.mach-o.executable"; includeInIndex = 0; path = OCRToolCLI; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -35,6 +36,16 @@
 		A10000030000000000000002 /* OCRToolTests */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = OCRToolTests;
+			sourceTree = "<group>";
+		};
+		A10000030000000000000003 /* OCRCore */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = OCRCore;
+			sourceTree = "<group>";
+		};
+		A10000030000000000000004 /* OCRToolCLI */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = OCRToolCLI;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -54,6 +65,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		A10000060000000000000008 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -61,7 +79,9 @@
 			isa = PBXGroup;
 			children = (
 				538154FE30C7D4FE00EB16BD /* documents */,
+				A10000030000000000000003 /* OCRCore */,
 				A10000030000000000000001 /* OCRTool */,
+				A10000030000000000000004 /* OCRToolCLI */,
 				A10000030000000000000002 /* OCRToolTests */,
 				A10000020000000000000002 /* Products */,
 			);
@@ -72,6 +92,7 @@
 			children = (
 				A10000040000000000000001 /* OCRTool.app */,
 				A10000040000000000000002 /* OCRToolTests.xctest */,
+				A10000040000000000000003 /* OCRToolCLI */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -93,6 +114,7 @@
 			);
 			fileSystemSynchronizedGroups = (
 				A10000030000000000000001 /* OCRTool */,
+				A10000030000000000000003 /* OCRCore */,
 			);
 			name = OCRTool;
 			packageProductDependencies = (
@@ -124,6 +146,28 @@
 			productReference = A10000040000000000000002 /* OCRToolTests.xctest */;
 			productType = "com.apple.product-type.bundle.unit-test";
 		};
+		A10000050000000000000003 /* OCRToolCLI */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A10000090000000000000004 /* Build configuration list for PBXNativeTarget "OCRToolCLI" */;
+			buildPhases = (
+				A10000060000000000000007 /* Sources */,
+				A10000060000000000000008 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				A10000030000000000000003 /* OCRCore */,
+				A10000030000000000000004 /* OCRToolCLI */,
+			);
+			name = OCRToolCLI;
+			packageProductDependencies = (
+			);
+			productName = OCRToolCLI;
+			productReference = A10000040000000000000003 /* OCRToolCLI */;
+			productType = "com.apple.product-type.tool";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -140,6 +184,9 @@
 					A10000050000000000000002 = {
 						CreatedOnToolsVersion = 27.2;
 						TestTargetID = A10000050000000000000001;
+					};
+					A10000050000000000000003 = {
+						CreatedOnToolsVersion = 27.2;
 					};
 				};
 			};
@@ -159,6 +206,7 @@
 			targets = (
 				A10000050000000000000001 /* OCRTool */,
 				A10000050000000000000002 /* OCRToolTests */,
+				A10000050000000000000003 /* OCRToolCLI */,
 			);
 		};
 /* End PBXProject section */
@@ -189,6 +237,13 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		A10000060000000000000004 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A10000060000000000000007 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -414,6 +469,26 @@
 			};
 			name = Release;
 		};
+		A100000A0000000000000007 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Automatic;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+		A100000A0000000000000008 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Automatic;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 6.0;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -440,6 +515,15 @@
 			buildConfigurations = (
 				A100000A0000000000000005 /* Debug */,
 				A100000A0000000000000006 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A10000090000000000000004 /* Build configuration list for PBXNativeTarget "OCRToolCLI" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A100000A0000000000000007 /* Debug */,
+				A100000A0000000000000008 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

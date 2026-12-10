@@ -67,6 +67,21 @@ enum ImagePreprocessingMode: String, CaseIterable, Identifiable, Codable, Sendab
         }
         return ImagePreprocessingMode(rawValue: rawValue)
     }
+
+    static func parseCLI(_ rawValue: String) -> ImagePreprocessingMode? {
+        switch rawValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "none", "original":
+            .none
+        case "clarity":
+            .clarity
+        case "ink", "inksuppression", "ink-suppression":
+            .inkSuppression
+        case "clarity-ink", "clarity+ink", "clarityandinksuppression", "clarity-and-ink":
+            .clarityAndInkSuppression
+        default:
+            nil
+        }
+    }
 }
 
 struct PreprocessedImageResult: Sendable {

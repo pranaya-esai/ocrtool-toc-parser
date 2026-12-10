@@ -3,8 +3,9 @@ import UniformTypeIdentifiers
 
 struct ContentView: View {
     @State private var viewModel = OCRDiagnosticsViewModel()
-    @State private var isShowingImageImporter = false
+    @State private var isShowingInputImporter = false
     @State private var isShowingFolderImporter = false
+    @State private var isShowingResumeImporter = false
     @State private var isSystemPromptExpanded = false
     @State private var selectedTab: OutputTab = .finalResponse
 
@@ -12,8 +13,16 @@ struct ContentView: View {
         case finalResponse = "LLM Response"
         case rawToolOutput = "Raw OCRTool Output"
         case toolAndUsage = "Tool Calls & Usage"
+        case combinedDocument = "Combined Document"
 
         var id: Self { self }
+    }
+
+    private var visibleTabs: [OutputTab] {
+        if viewModel.isMultipageMode {
+            return OutputTab.allCases
+        }
+        return [.finalResponse, .rawToolOutput, .toolAndUsage]
     }
 
     var body: some View {
@@ -22,27 +31,32 @@ struct ContentView: View {
             Divider()
             HSplitView {
                 leftPane
-                    .frame(minWidth: 340, idealWidth: 400, maxHeight: .infinity)
+                    .frame(minWidth: 380, idealWidth: 440, maxHeight: .infinity)
                     .clipped()
                 rightPane
-                    .frame(minWidth: 460, idealWidth: 560, maxHeight: .infinity)
+                    .frame(minWidth: 480, idealWidth: 580, maxHeight: .infinity)
                     .clipped()
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(minWidth: 900, minHeight: 640)
+        .frame(minWidth: 960, minHeight: 680)
         .onAppear {
             viewModel.refreshDiagnostics()
         }
+        .onChange(of: viewModel.isMultipageMode) { _, isMultipage in
+            if !isMultipage && selectedTab == .combinedDocument {
+                selectedTab = .finalResponse
+            }
+        }
         .fileImporter(
-            isPresented: $isShowingImageImporter,
-            allowedContentTypes: [.image],
-            allowsMultipleSelection: false
+            isPresented: $isShowingInputImporter,
+            allowedContentTypes: [.image, .pdf, .folder],
+            allowsMultipleSelection: true
         ) { result in
             switch result {
             case .success(let urls):
-                if let url = urls.first {
-                    viewModel.selectImage(url: url)
+                if !urls.isEmpty {
+                    viewModel.selectInputs(urls: urls)
                 }
             case .failure(let error):
                 viewModel.errorMessage = error.localizedDescription
@@ -62,6 +76,51 @@ struct ContentView: View {
                 viewModel.errorMessage = error.localizedDescription
             }
         }
+        .fileImporter(
+            isPresented: $isShowingResumeImporter,
+            allowedContentTypes: [.folder],
+            allowsMultipleSelection: false
+        ) { result in
+            switch result {
+            case .success(let urls):
+                if let url = urls.first {
+                    viewModel.openAndResumeBundle(at: url)
+                }
+            case .failure(let error):
+                viewModel.errorMessage = error.localizedDescription
+            }
+        }
+        .sheet(isPresented: $viewModel.isPromptingPDFPassword) {
+            pdfPasswordSheet
+        }
+    }
+
+    private var pdfPasswordSheet: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Unlock Protected PDF")
+                .font(.headline)
+            Text("'\(viewModel.pendingLockedPDFName)' is password-protected. Enter the password to open it for OCR extraction.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+            SecureField("PDF Password", text: $viewModel.pdfPasswordInput)
+                .textFieldStyle(.roundedBorder)
+                .onSubmit {
+                    viewModel.submitPDFPassword()
+                }
+            HStack {
+                Spacer()
+                Button("Cancel") {
+                    viewModel.cancelPDFPasswordPrompt()
+                }
+                Button("Unlock") {
+                    viewModel.submitPDFPassword()
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(viewModel.pdfPasswordInput.isEmpty)
+            }
+        }
+        .padding(20)
+        .frame(width: 380)
     }
 
     private var diagnosticsHeader: some View {
@@ -111,27 +170,43 @@ struct ContentView: View {
     }
 
     private var leftPane: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Button("Select Image…") {
-                    isShowingImageImporter = true
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Button("Select Input…") {
+                    isShowingInputImporter = true
                 }
+                .disabled(viewModel.isRunning)
+
+                Button("Resume…") {
+                    isShowingResumeImporter = true
+                }
+                .disabled(viewModel.isRunning)
+                .help("Open an existing extraction bundle folder to inspect or resume")
 
                 Spacer()
 
                 HStack(spacing: 8) {
-                    Button {
-                        viewModel.startOCR()
-                    } label: {
-                        if viewModel.isRunning {
-                            ProgressView()
-                                .controlSize(.small)
-                                .padding(.trailing, 4)
+                    if viewModel.canResumeActiveBundle {
+                        Button {
+                            viewModel.resumeActiveBundle(retryFailed: false)
+                        } label: {
+                            Label("Resume (\(viewModel.pendingPagesCount))", systemImage: "play.fill")
                         }
-                        Text(viewModel.isRunning ? "Extracting…" : "Run OCRTool")
+                        .buttonStyle(.borderedProminent)
+                    } else {
+                        Button {
+                            viewModel.startOCR()
+                        } label: {
+                            if viewModel.isRunning {
+                                ProgressView()
+                                    .controlSize(.small)
+                                    .padding(.trailing, 4)
+                            }
+                            Text(runButtonLabel)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(!viewModel.hasInputLoaded || viewModel.isRunning)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(viewModel.selectedImageURL == nil || viewModel.isRunning)
 
                     Button(role: .destructive) {
                         viewModel.stopOCR()
@@ -145,12 +220,19 @@ struct ContentView: View {
                 }
             }
 
-            if let url = viewModel.selectedImageURL {
-                HStack {
-                    Text(url.lastPathComponent)
+            if let source = viewModel.documentSource {
+                HStack(spacing: 8) {
+                    Text(source.displayName)
                         .font(.caption.weight(.medium))
                         .lineLimit(1)
                         .truncationMode(.middle)
+                    if source.isMultipage {
+                        Text("\(source.pages.count)/\(source.totalSourcePages) pages")
+                            .font(.caption2.weight(.medium))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(.quaternary, in: Capsule())
+                    }
                     Spacer()
                     if let dims = viewModel.imageDimensions {
                         if viewModel.preprocessingMode != .none,
@@ -168,64 +250,22 @@ struct ContentView: View {
                 }
             }
 
+            if viewModel.isMultipageMode {
+                multipageControls
+            }
+
             preprocessingControls
 
-            Group {
-                if let image = viewModel.displayedImage {
-                    ScrollView([.horizontal, .vertical]) {
-                        Image(nsImage: image)
-                            .resizable()
-                            .scaledToFit()
-                            .frame(maxWidth: .infinity)
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 140, maxHeight: .infinity)
-                    .background(Color(nsColor: .textBackgroundColor))
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8)
-                            .stroke(.separator, lineWidth: 1)
-                    )
-                    .overlay(alignment: .topTrailing) {
-                        if viewModel.isPreprocessing && viewModel.previewImage == nil {
-                            HStack(spacing: 6) {
-                                ProgressView()
-                                    .controlSize(.small)
-                                Text("Applying filter…")
-                                    .font(.caption2.weight(.medium))
-                            }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(.regularMaterial, in: Capsule())
-                            .padding(8)
-                        }
-                    }
-                } else {
-                    ContentUnavailableView(
-                        "No Image Selected",
-                        systemImage: "photo.badge.plus",
-                        description: Text("Click “Select Image…” or drop an image (such as documents/testImage1.png) here.")
-                    )
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(.quaternary.opacity(0.25), in: RoundedRectangle(cornerRadius: 8))
-                }
-            }
-            .onDrop(of: [.fileURL], isTargeted: nil) { providers in
-                guard let provider = providers.first else { return false }
-                _ = provider.loadObject(ofClass: URL.self) { url, _ in
-                    guard let url else { return }
-                    Task { @MainActor in
-                        viewModel.selectImage(url: url)
-                    }
-                }
-                return true
-            }
+            previewAndQueueSection
 
-            HStack(spacing: 8) {
-                Text("Page / Ref")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
-                TextField("Optional (e.g. 7 or Appendix-A)", text: $viewModel.pageReference)
-                    .textFieldStyle(.roundedBorder)
+            if !viewModel.isMultipageMode {
+                HStack(spacing: 8) {
+                    Text("Page / Ref")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    TextField("Optional (e.g. 7 or Appendix-A)", text: $viewModel.pageReference)
+                        .textFieldStyle(.roundedBorder)
+                }
             }
 
             VStack(alignment: .leading, spacing: 4) {
@@ -234,7 +274,7 @@ struct ContentView: View {
                     .foregroundStyle(.secondary)
                 TextField("Leave blank to use default OCR extraction", text: $viewModel.optionalCustomPrompt, axis: .vertical)
                     .textFieldStyle(.roundedBorder)
-                    .lineLimit(1...3)
+                    .lineLimit(1...2)
             }
 
             DisclosureGroup(isExpanded: $isSystemPromptExpanded) {
@@ -246,7 +286,7 @@ struct ContentView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(8)
                 }
-                .frame(height: 110)
+                .frame(height: 95)
                 .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 6))
                 .padding(.top, 4)
             } label: {
@@ -265,6 +305,219 @@ struct ContentView: View {
             outputPersistenceControls
         }
         .padding(16)
+    }
+
+    private var runButtonLabel: String {
+        if viewModel.isRunning {
+            return "Extracting…"
+        }
+        if viewModel.isMultipageMode {
+            return "Run \(viewModel.pageStates.count) Pages"
+        }
+        return "Run OCRTool"
+    }
+
+    private var multipageControls: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text("Pages")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                TextField("All (or e.g. 1-5, 47-50)", text: $viewModel.pageRangeInput)
+                    .textFieldStyle(.roundedBorder)
+                    .controlSize(.small)
+                    .disabled(viewModel.isRunning)
+                    .onSubmit {
+                        viewModel.applyPageRangeFilter()
+                    }
+                Button("Apply") {
+                    viewModel.applyPageRangeFilter()
+                }
+                .controlSize(.small)
+                .disabled(viewModel.isRunning)
+
+                Picker("Scale", selection: $viewModel.pdfRenderScale) {
+                    Text("1.0×").tag(1.0)
+                    Text("1.5×").tag(1.5)
+                    Text("2.0×").tag(2.0)
+                    Text("2.5×").tag(2.5)
+                }
+                .labelsHidden()
+                .controlSize(.small)
+                .frame(width: 74)
+                .disabled(viewModel.isRunning)
+                .help("PDF rasterization scale (2.0× = 144 DPI)")
+            }
+
+            HStack(spacing: 12) {
+                Toggle("Continuity", isOn: $viewModel.enableContinuityBridge)
+                    .help("Carry active heading, split clause, and table schema across consecutive pages")
+                Toggle("Auto-Tile", isOn: $viewModel.enableAutoTiling)
+                    .help("Slice oversized pages automatically if context window is exceeded")
+                Toggle("Loop Guard", isOn: $viewModel.guardRepetitionLoops)
+                    .help("Detect and retry degenerative repetition loops")
+                Spacer()
+                Toggle("Follow", isOn: $viewModel.followRunningPage)
+                    .help("Auto-select the currently extracting page")
+            }
+            .font(.caption2)
+            .toggleStyle(.checkbox)
+            .controlSize(.small)
+        }
+        .padding(8)
+        .background(.quaternary.opacity(0.25), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private var previewAndQueueSection: some View {
+        Group {
+            if viewModel.isMultipageMode {
+                HStack(spacing: 8) {
+                    pageQueueList
+                        .frame(width: 168)
+                    imagePreviewBox
+                }
+                .frame(maxWidth: .infinity, minHeight: 170, maxHeight: .infinity)
+            } else {
+                imagePreviewBox
+                    .frame(maxWidth: .infinity, minHeight: 150, maxHeight: .infinity)
+            }
+        }
+        .onDrop(of: [.fileURL], isTargeted: nil) { providers in
+            guard !providers.isEmpty else { return false }
+            Task {
+                var droppedURLs: [URL] = []
+                for provider in providers {
+                    if let url = await loadDroppedURL(from: provider) {
+                        droppedURLs.append(url)
+                    }
+                }
+                guard !droppedURLs.isEmpty else { return }
+                await MainActor.run {
+                    viewModel.selectInputs(urls: droppedURLs)
+                }
+            }
+            return true
+        }
+    }
+
+    private func loadDroppedURL(from provider: NSItemProvider) async -> URL? {
+        await withCheckedContinuation { continuation in
+            _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                continuation.resume(returning: url)
+            }
+        }
+    }
+
+    private var pageQueueList: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 3) {
+                ForEach(viewModel.pageStates) { state in
+                    let isSelected = viewModel.selectedQueuePageNumber == state.pageNumber
+                    Button {
+                        viewModel.inspectQueuePage(state.pageNumber)
+                    } label: {
+                        HStack(spacing: 6) {
+                            pageStatusIcon(state.status)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text("Page \(state.pageNumber)")
+                                    .font(.caption.weight(.medium))
+                                    .lineLimit(1)
+                                if let tokens = state.totalTokens, let elapsed = state.elapsedSeconds {
+                                    Text("\(tokens)t • \(String(format: "%.1fs", elapsed))")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                        .monospacedDigit()
+                                } else if let err = state.errorMessage, state.status == .failed {
+                                    Text(err)
+                                        .font(.caption2)
+                                        .foregroundStyle(.red)
+                                        .lineLimit(1)
+                                }
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6)
+                                .fill(isSelected ? Color.accentColor.opacity(0.18) : Color.clear)
+                        )
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(6)
+        }
+        .background(Color(nsColor: .textBackgroundColor))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(.separator, lineWidth: 1)
+        )
+    }
+
+    @ViewBuilder
+    private func pageStatusIcon(_ status: PageRunStatus) -> some View {
+        switch status {
+        case .pending:
+            Image(systemName: "circle")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        case .running:
+            ProgressView()
+                .controlSize(.mini)
+        case .completed:
+            Image(systemName: "checkmark.circle.fill")
+                .font(.caption2)
+                .foregroundStyle(.green)
+        case .failed:
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.caption2)
+                .foregroundStyle(.red)
+        }
+    }
+
+    private var imagePreviewBox: some View {
+        Group {
+            if let image = viewModel.displayedImage {
+                ScrollView([.horizontal, .vertical]) {
+                    Image(nsImage: image)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(maxWidth: .infinity)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color(nsColor: .textBackgroundColor))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8)
+                        .stroke(.separator, lineWidth: 1)
+                )
+                .overlay(alignment: .topTrailing) {
+                    if viewModel.isPreprocessing && viewModel.previewImage == nil {
+                        HStack(spacing: 6) {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text("Applying filter…")
+                                .font(.caption2.weight(.medium))
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(.regularMaterial, in: Capsule())
+                        .padding(8)
+                    }
+                }
+            } else {
+                ContentUnavailableView(
+                    "No Input Selected",
+                    systemImage: "doc.badge.plus",
+                    description: Text("Click “Select Input…” or drop a PDF, folder, or image(s) here.")
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(.quaternary.opacity(0.25), in: RoundedRectangle(cornerRadius: 8))
+            }
+        }
     }
 
     private var preprocessingControls: some View {
@@ -326,7 +579,7 @@ struct ContentView: View {
     private var outputPersistenceControls: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Toggle("Auto-save output (.md + .json)", isOn: $viewModel.autoSaveEnabled)
+                Toggle("Auto-save output", isOn: $viewModel.autoSaveEnabled)
                     .font(.caption)
                 Spacer()
                 Button("Folder…") {
@@ -354,7 +607,7 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Picker("Output", selection: $selectedTab) {
-                    ForEach(OutputTab.allCases) { tab in
+                    ForEach(visibleTabs) { tab in
                         Text(tab.rawValue).tag(tab)
                     }
                 }
@@ -362,26 +615,40 @@ struct ContentView: View {
 
                 Spacer()
 
-                if viewModel.result != nil {
+                if viewModel.result != nil || !viewModel.combinedMarkdownText.isEmpty || viewModel.activeBundleURL != nil {
                     Button("Reveal") {
                         viewModel.revealSavedFile()
                     }
                     .controlSize(.small)
 
                     Menu("Export") {
-                        Button("Export Markdown (.md)…") {
-                            viewModel.exportSingleFile(format: .markdown)
+                        if viewModel.result != nil {
+                            Button("Export Page Markdown (.md)…") {
+                                viewModel.exportSingleFile(format: .markdown)
+                            }
+                            Button("Export Page JSON (.json)…") {
+                                viewModel.exportSingleFile(format: .json)
+                            }
+                            Divider()
+                            Button("Export Page Pair to Folder (.md + .json)…") {
+                                viewModel.exportPairToFolder()
+                            }
                         }
-                        Button("Export JSON (.json)…") {
-                            viewModel.exportSingleFile(format: .json)
-                        }
-                        Divider()
-                        Button("Export Both to Folder (.md + .json)…") {
-                            viewModel.exportPairToFolder()
+                        if !viewModel.combinedMarkdownText.isEmpty {
+                            if viewModel.result != nil {
+                                Divider()
+                            }
+                            Button("Export Combined Document (.md)…") {
+                                viewModel.exportCombinedMarkdown()
+                            }
                         }
                     }
                     .controlSize(.small)
                 }
+            }
+
+            if viewModel.isMultipageMode && (viewModel.isRunning || viewModel.completedPagesCount > 0 || viewModel.failedPagesCount > 0) {
+                multipageProgressBanner
             }
 
             if let saveStatus = viewModel.saveStatusMessage {
@@ -401,42 +668,101 @@ struct ContentView: View {
                     .background(.red.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
             }
 
-            if let result = viewModel.result {
-                switch selectedTab {
-                case .finalResponse:
-                    textOutputView(result.extraction.finalResponse)
-                case .rawToolOutput:
-                    if result.extraction.rawToolOutputs.isEmpty {
-                        ContentUnavailableView(
-                            "No OCRTool Output",
-                            systemImage: "wrench.and.screwdriver",
-                            description: Text("The model did not invoke OCRTool for this prompt.")
-                        )
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    } else {
-                        textOutputView(result.extraction.rawToolOutputs.joined(separator: "\n\n---\n\n"))
-                    }
-                case .toolAndUsage:
-                    toolAndUsageView(result)
-                }
-            } else if viewModel.isRunning {
-                VStack(spacing: 12) {
-                    ProgressView()
-                    Text("Running on-device LanguageModelSession + OCRTool…")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                ContentUnavailableView(
-                    "Ready to Run",
-                    systemImage: "text.viewfinder",
-                    description: Text("Select an image, optionally enter a Page / Ref or custom prompt, and click “Run OCRTool”.")
-                )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
+            rightPaneContent
         }
         .padding(16)
+    }
+
+    private var multipageProgressBanner: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                ProgressView(
+                    value: Double(viewModel.completedPagesCount),
+                    total: Double(max(1, viewModel.pageStates.count))
+                )
+                if !viewModel.isRunning && viewModel.failedPagesCount > 0 && viewModel.activeBundleURL != nil {
+                    Button("Retry Failed (\(viewModel.failedPagesCount))") {
+                        viewModel.resumeActiveBundle(retryFailed: true)
+                    }
+                    .controlSize(.small)
+                }
+            }
+
+            HStack(spacing: 8) {
+                Text("\(viewModel.completedPagesCount) / \(viewModel.pageStates.count) completed")
+                if viewModel.failedPagesCount > 0 {
+                    Text("• \(viewModel.failedPagesCount) failed")
+                        .foregroundStyle(.red)
+                }
+                Text("• \(viewModel.cumulativeTokensUsed) tokens")
+                if let eta = viewModel.estimatedRemainingDescription {
+                    Text("• ~\(eta) left")
+                }
+                Spacer()
+                if let detail = viewModel.activityDetailMessage {
+                    Text(detail)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+            }
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+            .monospacedDigit()
+        }
+        .padding(8)
+        .background(.quaternary.opacity(0.25), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    @ViewBuilder
+    private var rightPaneContent: some View {
+        if selectedTab == .combinedDocument {
+            if viewModel.combinedMarkdownText.isEmpty {
+                ContentUnavailableView(
+                    "No Combined Document Yet",
+                    systemImage: "doc.richtext",
+                    description: Text("As pages finish extracting, the stitched Markdown document appears here.")
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                textOutputView(viewModel.combinedMarkdownText)
+            }
+        } else if let result = viewModel.result {
+            switch selectedTab {
+            case .finalResponse:
+                textOutputView(result.extraction.finalResponse)
+            case .rawToolOutput:
+                if result.extraction.rawToolOutputs.isEmpty {
+                    ContentUnavailableView(
+                        "No OCRTool Output",
+                        systemImage: "wrench.and.screwdriver",
+                        description: Text("The model did not invoke OCRTool for this prompt.")
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    textOutputView(result.extraction.rawToolOutputs.joined(separator: "\n\n---\n\n"))
+                }
+            case .toolAndUsage:
+                toolAndUsageView(result)
+            case .combinedDocument:
+                EmptyView()
+            }
+        } else if viewModel.isRunning {
+            VStack(spacing: 12) {
+                ProgressView()
+                Text(viewModel.activityDetailMessage ?? "Running on-device LanguageModelSession + OCRTool…")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            ContentUnavailableView(
+                "Ready to Run",
+                systemImage: "text.viewfinder",
+                description: Text("Select an image, PDF, or folder, optionally adjust page range or prompt, and click Run.")
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
     }
 
     private func textOutputView(_ text: String) -> some View {
@@ -461,8 +787,14 @@ struct ContentView: View {
                 GroupBox("Reference & Usage") {
                     Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
                         GridRow {
-                            Text("Source Image").foregroundStyle(.secondary)
+                            Text("Source").foregroundStyle(.secondary)
                             Text("\(result.extraction.imageName) (\(result.extraction.imageDimensions ?? "unknown"))")
+                        }
+                        if let pageNo = result.extraction.pageNumber, let total = result.extraction.totalPages {
+                            GridRow {
+                                Text("Document Page").foregroundStyle(.secondary)
+                                Text("\(pageNo) of \(total)")
+                            }
                         }
                         GridRow {
                             Text("Pre-processing").foregroundStyle(.secondary)
