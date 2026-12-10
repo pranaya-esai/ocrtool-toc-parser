@@ -23,8 +23,10 @@ struct ContentView: View {
             HSplitView {
                 leftPane
                     .frame(minWidth: 340, idealWidth: 400, maxHeight: .infinity)
+                    .clipped()
                 rightPane
                     .frame(minWidth: 460, idealWidth: 560, maxHeight: .infinity)
+                    .clipped()
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -117,18 +119,30 @@ struct ContentView: View {
 
                 Spacer()
 
-                Button {
-                    Task { await viewModel.runOCR() }
-                } label: {
-                    if viewModel.isRunning {
-                        ProgressView()
-                            .controlSize(.small)
-                            .padding(.trailing, 4)
+                HStack(spacing: 8) {
+                    Button {
+                        viewModel.startOCR()
+                    } label: {
+                        if viewModel.isRunning {
+                            ProgressView()
+                                .controlSize(.small)
+                                .padding(.trailing, 4)
+                        }
+                        Text(viewModel.isRunning ? "Extracting…" : "Run OCRTool")
                     }
-                    Text(viewModel.isRunning ? "Extracting…" : "Run OCRTool")
+                    .buttonStyle(.borderedProminent)
+                    .disabled(viewModel.selectedImageURL == nil || viewModel.isRunning)
+
+                    Button(role: .destructive) {
+                        viewModel.stopOCR()
+                    } label: {
+                        Label("Stop", systemImage: "stop.fill")
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.red)
+                    .disabled(!viewModel.isRunning)
+                    .help("Stop the running OCR extraction")
                 }
-                .buttonStyle(.borderedProminent)
-                .disabled(viewModel.selectedImageURL == nil || viewModel.isRunning)
             }
 
             if let url = viewModel.selectedImageURL {
@@ -164,7 +178,7 @@ struct ContentView: View {
                             .scaledToFit()
                             .frame(maxWidth: .infinity)
                     }
-                    .frame(maxWidth: .infinity, minHeight: 220, maxHeight: .infinity)
+                    .frame(maxWidth: .infinity, minHeight: 140, maxHeight: .infinity)
                     .background(Color(nsColor: .textBackgroundColor))
                     .clipShape(RoundedRectangle(cornerRadius: 8))
                     .overlay(
@@ -224,14 +238,17 @@ struct ContentView: View {
             }
 
             DisclosureGroup(isExpanded: $isSystemPromptExpanded) {
-                Text(OCRPromptDefaults.systemPrompt)
-                    .font(.system(.caption, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(8)
-                    .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 6))
-                    .padding(.top, 4)
+                ScrollView(.vertical) {
+                    Text(OCRPromptDefaults.systemPrompt)
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(8)
+                }
+                .frame(height: 110)
+                .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 6))
+                .padding(.top, 4)
             } label: {
                 HStack {
                     Text("Built-in System Prompt")

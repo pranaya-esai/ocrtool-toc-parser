@@ -102,6 +102,10 @@ final class OCRDiagnosticsViewModel {
     private var previewTask: Task<Void, Never>?
     @ObservationIgnored
     private var previewNeedsRefresh = false
+    @ObservationIgnored
+    private var ocrTask: Task<Void, Never>?
+    @ObservationIgnored
+    private var activeRunID: UUID?
 
     var isPreprocessingEnabled: Bool {
         get { preprocessingMode != .none }
@@ -278,6 +282,24 @@ final class OCRDiagnosticsViewModel {
         }
     }
 
+    func startOCR() {
+        guard !isRunning else { return }
+        ocrTask?.cancel()
+        ocrTask = Task {
+            await runOCR()
+        }
+    }
+
+    func stopOCR() {
+        guard isRunning else { return }
+        activeRunID = nil
+        ocrTask?.cancel()
+        ocrTask = nil
+        isRunning = false
+        saveStatusMessage = nil
+        errorMessage = "OCR extraction stopped."
+    }
+
     func runOCR() async {
         guard let imageURL = selectedImageURL else {
             errorMessage = "Select an image first."
@@ -294,11 +316,19 @@ final class OCRDiagnosticsViewModel {
             return
         }
 
+        let runID = UUID()
+        activeRunID = runID
         isRunning = true
         errorMessage = nil
         saveStatusMessage = nil
         result = nil
-        defer { isRunning = false }
+        defer {
+            if activeRunID == runID {
+                isRunning = false
+                ocrTask = nil
+                activeRunID = nil
+            }
+        }
 
         let trimmedCustomPrompt = optionalCustomPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
         let effectivePrompt = OCRPromptDefaults.buildUserPrompt(optionalCustomPrompt: trimmedCustomPrompt)
@@ -333,6 +363,9 @@ final class OCRDiagnosticsViewModel {
                     mode: activeMode,
                     stampSuppressionStrength: activeStrength
                 )
+                try Task.checkCancellation()
+                guard activeRunID == runID else { return }
+
                 let tempURL = try ImagePreprocessor.writeTemporaryPNG(from: processed.cgImage)
                 temporaryPreprocessedURL = tempURL
                 effectiveImageURL = tempURL
@@ -342,6 +375,9 @@ final class OCRDiagnosticsViewModel {
                 previewImage = NSImage(cgImage: processed.cgImage, size: size)
                 processedImageDimensions = processed.dimensionsDescription
             }
+
+            try Task.checkCancellation()
+            guard activeRunID == runID else { return }
 
             let ocrTool = OCRTool()
             let session = LanguageModelSession(
@@ -357,6 +393,8 @@ final class OCRDiagnosticsViewModel {
                 effectivePrompt
                 Attachment(imageURL: effectiveImageURL).label("document")
             }
+            try Task.checkCancellation()
+            guard activeRunID == runID else { return }
             let elapsed = start.duration(to: clock.now)
             let elapsedSeconds = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
 
@@ -429,12 +467,25 @@ final class OCRDiagnosticsViewModel {
                 savedMarkdownURL: savedMarkdownURL,
                 savedJSONURL: savedJSONURL
             )
+        } catch is CancellationError {
+            if activeRunID == runID {
+                errorMessage = "OCR extraction stopped."
+            }
         } catch let error as LanguageModelSession.ToolCallError {
-            errorMessage = "ToolCallError (\(error.tool.name)): \(error.localizedDescription)"
+            guard activeRunID == runID else { return }
+            errorMessage = Task.isCancelled
+                ? "OCR extraction stopped."
+                : "ToolCallError (\(error.tool.name)): \(error.localizedDescription)"
         } catch let error as LanguageModelError {
-            errorMessage = "LanguageModelError: \(error.localizedDescription)"
+            guard activeRunID == runID else { return }
+            errorMessage = Task.isCancelled
+                ? "OCR extraction stopped."
+                : "LanguageModelError: \(error.localizedDescription)"
         } catch {
-            errorMessage = error.localizedDescription
+            guard activeRunID == runID else { return }
+            errorMessage = Task.isCancelled
+                ? "OCR extraction stopped."
+                : error.localizedDescription
         }
     }
 
