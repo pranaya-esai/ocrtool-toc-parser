@@ -195,6 +195,8 @@ enum PageTiler {
         let totalReasoning = tileExtractions.reduce(0) { $0 + $1.usage.reasoningTokens }
         let totalTokens = tileExtractions.reduce(0) { $0 + $1.usage.totalTokens }
         let totalElapsed = tileExtractions.reduce(0.0) { $0 + $1.elapsedSeconds }
+        let tileWarnings = tileExtractions.compactMap(\.completenessWarning)
+        let mergedWarning = tileWarnings.isEmpty ? nil : tileWarnings.joined(separator: "; ")
 
         return SavedOCRExtraction(
             id: UUID(),
@@ -224,7 +226,8 @@ enum PageTiler {
             documentRunID: documentRunID,
             pageNumber: pageNumber,
             totalPages: totalPages,
-            tileIndex: nil
+            tileIndex: nil,
+            completenessWarning: mergedWarning
         )
     }
 

@@ -48,6 +48,11 @@
 			path = OCRToolCLI;
 			sourceTree = "<group>";
 		};
+		A10000030000000000000005 /* AFMChatCore */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = AFMChatCore;
+			sourceTree = "<group>";
+		};
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -79,6 +84,7 @@
 			isa = PBXGroup;
 			children = (
 				538154FE30C7D4FE00EB16BD /* documents */,
+				A10000030000000000000005 /* AFMChatCore */,
 				A10000030000000000000003 /* OCRCore */,
 				A10000030000000000000001 /* OCRTool */,
 				A10000030000000000000004 /* OCRToolCLI */,
@@ -115,6 +121,7 @@
 			fileSystemSynchronizedGroups = (
 				A10000030000000000000001 /* OCRTool */,
 				A10000030000000000000003 /* OCRCore */,
+				A10000030000000000000005 /* AFMChatCore */,
 			);
 			name = OCRTool;
 			packageProductDependencies = (

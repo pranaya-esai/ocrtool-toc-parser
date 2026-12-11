@@ -250,7 +250,8 @@ private func progressHandler() -> @Sendable (MultipageProgressEvent) async -> Vo
             let tokens = extraction.usage.totalTokens
             let tools = extraction.toolCalls.count
             let fileNote = record.markdownFilename ?? "(unsaved)"
-            print("  [Done \(queueIndex + 1)/\(totalInQueue)] Page \(record.pageNumber): \(elapsed)s | \(tokens)/\(extraction.contextSize) tokens | tools=\(tools) | \(fileNote)")
+            let warningNote = record.completenessWarning.map { " | WARNING: \($0)" } ?? ""
+            print("  [Done \(queueIndex + 1)/\(totalInQueue)] Page \(record.pageNumber): \(elapsed)s | \(tokens)/\(extraction.contextSize) tokens | tools=\(tools) | \(fileNote)\(warningNote)")
 
         case .pageFailed(let record, let queueIndex, let totalInQueue):
             fputs("  [Failed \(queueIndex + 1)/\(totalInQueue)] Page \(record.pageNumber): \(record.errorMessage ?? "unknown error")\n", stderr)

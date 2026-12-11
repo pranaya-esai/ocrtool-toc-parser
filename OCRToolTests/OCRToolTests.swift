@@ -1,6 +1,7 @@
 import AppKit
 import CoreGraphics
 import Foundation
+import FoundationModels
 import ImageIO
 import PDFKit
 import Testing
@@ -579,5 +580,234 @@ struct OCRToolTests {
         #expect(assembled.contains("| 1 | Footings | $120 |\n| 2 | Slab on ground | $95 |"))
         // Page 11 ended mid-sentence ("End of schedule"), but Page 49 is non-adjacent so it must NOT stitch inline.
         #expect(assembled.contains("End of schedule\n\n---\n\n<!-- pdf_page: 49 -->"))
+    }
+
+    @Test func extractionCompletenessGuardDetectsTruncationsAndIllegibleDrops() {
+        let denseRaw = (1...500).map { "clause\($0)" }.joined(separator: " ")
+
+        // Normal retention (~94%): passes without warning.
+        let cleanOutput = (1...470).map { "clause\($0)" }.joined(separator: " ")
+        let cleanResult = ExtractionCompletenessGuard.check(rawToolOutputs: [denseRaw], finalResponse: cleanOutput)
+        #expect(cleanResult.isComplete)
+        #expect(cleanResult.reason == nil)
+
+        // Page 56/58/88 style half-page truncation (~44%): caught.
+        let truncatedOutput = (1...220).map { "clause\($0)" }.joined(separator: " ")
+        let truncatedResult = ExtractionCompletenessGuard.check(rawToolOutputs: [denseRaw], finalResponse: truncatedOutput)
+        #expect(!truncatedResult.isComplete)
+        #expect(truncatedResult.reason?.contains("Low word retention") == true)
+
+        // Page 27 style [illegible] omission (88% retention, 60 words dropped with [illegible] inserted): caught.
+        let illegibleOutput = "## 26.6\n[illegible]\n\n" + (61...500).map { "clause\($0)" }.joined(separator: " ")
+        let illegibleResult = ExtractionCompletenessGuard.check(rawToolOutputs: [denseRaw], finalResponse: illegibleOutput)
+        #expect(!illegibleResult.isComplete)
+        #expect(illegibleResult.reason?.contains("[illegible]") == true)
+
+        // Sparse cover/divider page (< 40 words): does not false-trigger.
+        let sparseRaw = "Major Works Subcontract QLD Appendix 5 Safety Policy Page 55"
+        let sparseOut = "Major Works Subcontract QLD Appendix 5 Safety Policy"
+        let sparseResult = ExtractionCompletenessGuard.check(rawToolOutputs: [sparseRaw], finalResponse: sparseOut)
+        #expect(sparseResult.isComplete)
+    }
+
+    @Test func pageContinuityExtractorStripsArmadaFootersFencesAndPseudoTables() {
+        let midSentenceWithFencedFooter = """
+        ```markdown
+        7. Where the Subcontractor commenced work under this Subcontract prior to the date of this Subcontract
+
+        ٨RMADA
+        Page 12
+        ```
+        """
+        let context1 = PageContinuityExtractor.extract(from: midSentenceWithFencedFooter, pageNumber: 2)
+        #expect(context1.trailingExcerpt?.hasSuffix("date of this Subcontract") == true)
+        #expect(context1.trailingExcerpt?.contains("Page 12") == false)
+        #expect(context1.trailingExcerpt?.contains("```") == false)
+        #expect(context1.trailingExcerpt?.contains("ARMADA") == false)
+
+        let completeSentenceWithBoldFooter = """
+        The Subcontract will have effect according to its express terms.
+
+        Armada Built Pty Ltd
+        ---
+        **Page 179**
+        """
+        let context2 = PageContinuityExtractor.extract(from: completeSentenceWithBoldFooter, pageNumber: 94)
+        #expect(context2.trailingExcerpt == nil)
+
+        // Single-column pseudo-table (e.g. cover page) must not emit openTableHeader.
+        let coverPseudoTable = """
+        | Text |
+        | --- |
+        | ARMADA BUILT |
+        | Major Works Subcontract |
+        """
+        let context3 = PageContinuityExtractor.extract(from: coverPseudoTable, pageNumber: 1)
+        #expect(context3.openTableHeader == nil)
+    }
+
+    @Test func pageContinuityExtractorScopesTableHeaderToVisualContinuationRows() throws {
+        let openHeader = "| No. | Description | Details |"
+
+        // Case A: Page 41 starts with "Appendix 2 – Special Conditions" heading + list items -> NOT a continuation table.
+        let appendix2Lines: [PageContinuityExtractor.VisualTextLine] = [
+            .init(text: "Major Works Subcontract (QLD)", boundingBox: CGRect(x: 0.65, y: 0.90, width: 0.25, height: 0.03)),
+            .init(text: "Appendix 2 – Special Conditions of Subcontract", boundingBox: CGRect(x: 0.11, y: 0.72, width: 0.60, height: 0.05)),
+            .init(text: "(a)", boundingBox: CGRect(x: 0.11, y: 0.45, width: 0.03, height: 0.03)),
+            .init(text: "warrants that it has informed itself as to all documents", boundingBox: CGRect(x: 0.18, y: 0.45, width: 0.70, height: 0.03))
+        ]
+        #expect(!PageContinuityExtractor.topRegionLooksLikeContinuationTableRow(lines: appendix2Lines, openTableHeader: openHeader))
+
+        // Case B: Page 38 starts with multi-column continuation rows -> IS a continuation table.
+        let continuationLines: [PageContinuityExtractor.VisualTextLine] = [
+            .init(text: "Major Works Subcontract (QLD)", boundingBox: CGRect(x: 0.65, y: 0.90, width: 0.25, height: 0.03)),
+            .init(text: "9.", boundingBox: CGRect(x: 0.15, y: 0.76, width: 0.03, height: 0.03)),
+            .init(text: "Subcontract Price", boundingBox: CGRect(x: 0.21, y: 0.76, width: 0.16, height: 0.03)),
+            .init(text: "$631,439.20", boundingBox: CGRect(x: 0.46, y: 0.76, width: 0.12, height: 0.03))
+        ]
+        #expect(PageContinuityExtractor.topRegionLooksLikeContinuationTableRow(lines: continuationLines, openTableHeader: openHeader))
+
+        // Case C: Self-headered table on next page -> NOT headerless continuation.
+        let selfHeaderedLines: [PageContinuityExtractor.VisualTextLine] = [
+            .init(text: "No.", boundingBox: CGRect(x: 0.15, y: 0.76, width: 0.04, height: 0.03)),
+            .init(text: "Description", boundingBox: CGRect(x: 0.21, y: 0.76, width: 0.14, height: 0.03)),
+            .init(text: "Details", boundingBox: CGRect(x: 0.46, y: 0.76, width: 0.10, height: 0.03))
+        ]
+        #expect(!PageContinuityExtractor.topRegionLooksLikeContinuationTableRow(lines: selfHeaderedLines, openTableHeader: openHeader))
+
+        // Case D: End-to-end Vision image check with rendered text on PNG.
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("ocr_cont_test_\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let headingImgURL = tempDir.appendingPathComponent("appendix2.png")
+        try writeTextImage(
+            lines: [
+                ("Appendix 2 - Special Conditions", CGPoint(x: 70, y: 850), 22),
+                ("The Subcontractor warrants that all terms apply.", CGPoint(x: 70, y: 790), 14)
+            ],
+            to: headingImgURL
+        )
+        #expect(!PageContinuityExtractor.visuallyBeginsWithContinuationTableRow(imageURL: headingImgURL, openTableHeader: openHeader))
+
+        let tableImgURL = tempDir.appendingPathComponent("table_cont.png")
+        try writeTextImage(
+            lines: [
+                ("9.", CGPoint(x: 70, y: 850), 14),
+                ("Subcontract Price", CGPoint(x: 150, y: 850), 14),
+                ("$631,439.20", CGPoint(x: 420, y: 850), 14)
+            ],
+            to: tableImgURL
+        )
+        #expect(PageContinuityExtractor.visuallyBeginsWithContinuationTableRow(imageURL: tableImgURL, openTableHeader: openHeader))
+    }
+
+    @Test func chatPromptComposerHandlesTextAndImageFallback() {
+        #expect(AFMChatPromptComposer.compose(userMessage: "  Hello AFM Core  ", hasImageAttachment: false) == "Hello AFM Core")
+        #expect(AFMChatPromptComposer.compose(userMessage: "   ", hasImageAttachment: true) == "Analyze the attached image.")
+        #expect(AFMChatPromptComposer.compose(userMessage: "   ", hasImageAttachment: false) == "")
+    }
+
+    @Test func chatErrorMapperFormatsContextSessionAndCancellationErrors() {
+        let cancelled = AFMChatErrorMapper.map(CancellationError())
+        #expect(cancelled.message == "Response stopped.")
+        #expect(!cancelled.suggestsNewChat)
+
+        let concurrent = AFMChatErrorMapper.map(LanguageModelSession.Error.concurrentRequests)
+        #expect(concurrent.message.contains("already responding"))
+        #expect(!concurrent.suggestsNewChat)
+
+        let contextExceeded = AFMChatErrorMapper.map(
+            LanguageModelError.contextSizeExceeded(
+                .init(contextSize: 8192, tokenCount: 8400, debugDescription: "too long")
+            )
+        )
+        #expect(contextExceeded.message.contains("8400 / 8192"))
+        #expect(contextExceeded.suggestsNewChat)
+    }
+
+    @MainActor
+    @Test func chatViewModelAttachmentRulesAndReset() {
+        let vm = AFMChatViewModel()
+        let visionDiag = ModelDiagnostics(
+            variantName: "AFM 3 Core",
+            isCore3: true,
+            isCoreAdvanced3: false,
+            contextSize: 8192,
+            supportsVision: true,
+            supportsToolCalling: true,
+            supportsGuidedGeneration: true,
+            supportsReasoning: false,
+            availabilityDescription: "Available",
+            isAvailable: true
+        )
+        let noVisionDiag = ModelDiagnostics(
+            variantName: "AFM 3 Core",
+            isCore3: true,
+            isCoreAdvanced3: false,
+            contextSize: 8192,
+            supportsVision: false,
+            supportsToolCalling: true,
+            supportsGuidedGeneration: true,
+            supportsReasoning: false,
+            availabilityDescription: "Available",
+            isAvailable: true
+        )
+
+        #expect(!vm.canSend(diagnostics: visionDiag))
+
+        let sampleImage = NSImage(size: NSSize(width: 20, height: 20))
+        vm.attachImage(sampleImage, name: "sample.png", diagnostics: noVisionDiag)
+        #expect(vm.attachedImage == nil)
+        #expect(vm.errorMessage != nil)
+
+        vm.attachImage(sampleImage, name: "sample.png", diagnostics: visionDiag)
+        #expect(vm.attachedImage != nil)
+        #expect(vm.attachedImageName == "sample.png")
+        #expect(vm.errorMessage == nil)
+        #expect(vm.canSend(diagnostics: visionDiag))
+
+        vm.clearAttachedImage()
+        #expect(vm.attachedImage == nil)
+        #expect(vm.attachedImageName == nil)
+        #expect(!vm.canSend(diagnostics: visionDiag))
+
+        vm.inputText = "Explain this"
+        #expect(vm.canSend(diagnostics: visionDiag))
+
+        vm.messages = [ChatMessage(role: .user, text: "Hi")]
+        vm.errorMessage = "Some error"
+        vm.suggestsNewChatOnError = true
+        vm.transcriptTokenCount = 450
+        vm.newChat()
+
+        #expect(vm.messages.isEmpty)
+        #expect(vm.errorMessage == nil)
+        #expect(!vm.suggestsNewChatOnError)
+        #expect(vm.transcriptTokenCount == 0)
+        #expect(!vm.hasActiveSession)
+    }
+
+    private func writeTextImage(lines: [(String, CGPoint, CGFloat)], to url: URL) throws {
+        let width = 800
+        let height = 1000
+        let img = NSImage(size: NSSize(width: width, height: height))
+        img.lockFocus()
+        NSColor.white.set()
+        NSRect(x: 0, y: 0, width: width, height: height).fill()
+        for (text, origin, fontSize) in lines {
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: fontSize),
+                .foregroundColor: NSColor.black
+            ]
+            NSString(string: text).draw(at: origin, withAttributes: attrs)
+        }
+        img.unlockFocus()
+        guard let tiff = img.tiffRepresentation,
+              let rep = NSBitmapImageRep(data: tiff),
+              let png = rep.representation(using: .png, properties: [:]) else {
+            throw PDFPageRasterizerError.imageExtractionFailed
+        }
+        try png.write(to: url)
     }
 }

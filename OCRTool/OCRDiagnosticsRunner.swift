@@ -782,6 +782,7 @@ final class OCRDiagnosticsViewModel {
                     rec.totalTokens = extraction.usage.totalTokens
                     rec.toolCallCount = extraction.toolCalls.count
                     rec.errorMessage = nil
+                    rec.completenessWarning = extraction.completenessWarning
                 }
                 activeManifest = manifest
             }

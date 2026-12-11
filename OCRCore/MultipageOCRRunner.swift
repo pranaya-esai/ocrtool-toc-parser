@@ -11,6 +11,8 @@ struct MultipageOCRConfig: Sendable {
     var enableAutoTiling: Bool = true
     var forcedTileCount: Int? = nil
     var guardRepetitionLoops: Bool = true
+    var guardCompleteness: Bool = true
+    var minimumWordRetentionRatio: Double = ExtractionCompletenessGuard.defaultMinimumRetentionRatio
     var retryIfToolNotCalled: Bool = true
     var maxTransientRetries: Int = 1
     var assemblyOptions: DocumentAssemblyOptions = DocumentAssemblyOptions()
@@ -25,6 +27,8 @@ struct MultipageOCRConfig: Sendable {
         enableAutoTiling: Bool = true,
         forcedTileCount: Int? = nil,
         guardRepetitionLoops: Bool = true,
+        guardCompleteness: Bool = true,
+        minimumWordRetentionRatio: Double = ExtractionCompletenessGuard.defaultMinimumRetentionRatio,
         retryIfToolNotCalled: Bool = true,
         maxTransientRetries: Int = 1,
         assemblyOptions: DocumentAssemblyOptions = DocumentAssemblyOptions()
@@ -38,6 +42,8 @@ struct MultipageOCRConfig: Sendable {
         self.enableAutoTiling = enableAutoTiling
         self.forcedTileCount = forcedTileCount
         self.guardRepetitionLoops = guardRepetitionLoops
+        self.guardCompleteness = guardCompleteness
+        self.minimumWordRetentionRatio = minimumWordRetentionRatio
         self.retryIfToolNotCalled = retryIfToolNotCalled
         self.maxTransientRetries = maxTransientRetries
         self.assemblyOptions = assemblyOptions
@@ -251,6 +257,7 @@ enum MultipageOCRRunner {
                 record.status = .running
                 record.attempts += 1
                 record.errorMessage = nil
+                record.completenessWarning = nil
             }
             if let bundleURL {
                 try? DocumentRunStore.saveManifest(manifest, to: bundleURL)
@@ -258,7 +265,7 @@ enum MultipageOCRRunner {
             await onProgress?(.pageStarted(pageNumber: item.pageNumber, queueIndex: index, totalInQueue: queue.count))
 
             // Continuity applies only when pages are directly consecutive.
-            let applicableContinuity: PageContinuityContext? = {
+            let rawContinuity: PageContinuityContext? = {
                 guard config.enableContinuity,
                       let prev = previousContinuity,
                       item.pageNumber == prev.sourcePageNumber + 1 else {
@@ -276,6 +283,8 @@ enum MultipageOCRRunner {
                 let prepared = try await activePrepTask.value
                 preparedInput = prepared
                 try Task.checkCancellation()
+
+                let applicableContinuity = scopeContinuity(rawContinuity, forImageURL: prepared.effectiveImageURL)
 
                 let extraction = try await extractPreparedPageWithFallback(
                     prepared,
@@ -311,6 +320,7 @@ enum MultipageOCRRunner {
                     record.totalTokens = extraction.usage.totalTokens
                     record.toolCallCount = extraction.toolCalls.count
                     record.errorMessage = nil
+                    record.completenessWarning = extraction.completenessWarning
                 }
 
                 if let bundleURL {
@@ -537,6 +547,7 @@ enum MultipageOCRRunner {
 
         for slice in slices {
             try Task.checkCancellation()
+            let scopedSliceContinuity = scopeContinuity(currentContinuity, forImageURL: slice.imageURL)
             let tileHint = "Part \(slice.tileIndex) of \(slice.totalTiles) of this page (cropped horizontal band; extract only content visible in this band)."
             let tileExtraction = try await runSingleImageWithGuards(
                 imageURL: slice.imageURL,
@@ -549,7 +560,7 @@ enum MultipageOCRRunner {
                 pageNumber: prepared.item.pageNumber,
                 totalPages: prepared.item.totalSourcePages,
                 tileIndex: slice.tileIndex,
-                continuity: currentContinuity,
+                continuity: scopedSliceContinuity,
                 config: config,
                 extraReminder: tileHint,
                 onRetrying: onRetrying
@@ -561,7 +572,7 @@ enum MultipageOCRRunner {
             )
         }
 
-        return PageTiler.mergeTileExtractions(
+        let merged = PageTiler.mergeTileExtractions(
             tileExtractions,
             documentRunID: documentRunID,
             pageNumber: prepared.item.pageNumber,
@@ -573,6 +584,18 @@ enum MultipageOCRRunner {
             stampSuppressionStrength: config.stampSuppressionStrength,
             customPrompt: config.customPrompt
         )
+
+        if config.guardCompleteness {
+            let mergedCheck = ExtractionCompletenessGuard.check(
+                rawToolOutputs: merged.rawToolOutputs,
+                finalResponse: merged.finalResponse,
+                minimumRetentionRatio: config.minimumWordRetentionRatio
+            )
+            if !mergedCheck.isComplete, let reason = mergedCheck.reason {
+                return merged.withCompletenessWarning(reason)
+            }
+        }
+        return merged
     }
 
     private nonisolated static func runSingleImageWithGuards(
@@ -597,31 +620,35 @@ enum MultipageOCRRunner {
             extraReminder: extraReminder
         )
 
+        func makeSingleRequest(customPrompt: String?) -> SinglePageOCRRequest {
+            SinglePageOCRRequest(
+                imageURL: imageURL,
+                imageDimensions: imageDimensions,
+                pageReference: pageReference,
+                customPrompt: customPrompt,
+                preprocessingMode: config.preprocessingMode,
+                stampSuppressionStrength: config.stampSuppressionStrength,
+                outputFolderURL: nil,
+                skipPreprocessing: true,
+                reportedProcessedDimensions: processedDimensions,
+                documentRunID: documentRunID,
+                pageNumber: pageNumber,
+                totalPages: totalPages,
+                tileIndex: tileIndex,
+                reportedImageName: sourceImageName,
+                reportedImagePath: sourceImagePath
+            )
+        }
+
         var lastError: Error?
         let totalAttemptsAllowed = 1 + max(0, config.maxTransientRetries)
 
         for attempt in 1...totalAttemptsAllowed {
             try Task.checkCancellation()
             do {
-                let initialRequest = SinglePageOCRRequest(
-                    imageURL: imageURL,
-                    imageDimensions: imageDimensions,
-                    pageReference: pageReference,
-                    customPrompt: baseCustomPrompt,
-                    preprocessingMode: config.preprocessingMode,
-                    stampSuppressionStrength: config.stampSuppressionStrength,
-                    outputFolderURL: nil,
-                    skipPreprocessing: true,
-                    reportedProcessedDimensions: processedDimensions,
-                    documentRunID: documentRunID,
-                    pageNumber: pageNumber,
-                    totalPages: totalPages,
-                    tileIndex: tileIndex,
-                    reportedImageName: sourceImageName,
-                    reportedImagePath: sourceImagePath
-                )
-
-                var extraction = try await SinglePageOCRExtractionRunner.run(initialRequest).extraction
+                var extraction = try await SinglePageOCRExtractionRunner.run(
+                    makeSingleRequest(customPrompt: baseCustomPrompt)
+                ).extraction
 
                 // Guard 1: ensure getText was actually invoked.
                 if config.retryIfToolNotCalled && !extraction.toolCalls.contains(where: { $0.toolName == "getText" }) {
@@ -629,83 +656,59 @@ enum MultipageOCRRunner {
                     let toolReminder = [baseCustomPrompt, "IMPORTANT: You must call `getText` on the attached image first before producing Markdown."]
                         .compactMap { $0 }
                         .joined(separator: "\n")
-                    let retryReq = SinglePageOCRRequest(
-                        imageURL: imageURL,
-                        imageDimensions: imageDimensions,
-                        pageReference: pageReference,
-                        customPrompt: toolReminder,
-                        preprocessingMode: config.preprocessingMode,
-                        stampSuppressionStrength: config.stampSuppressionStrength,
-                        outputFolderURL: nil,
-                        skipPreprocessing: true,
-                        reportedProcessedDimensions: processedDimensions,
-                        documentRunID: documentRunID,
-                        pageNumber: pageNumber,
-                        totalPages: totalPages,
-                        tileIndex: tileIndex,
-                        reportedImageName: sourceImageName,
-                        reportedImagePath: sourceImagePath
-                    )
-                    extraction = try await SinglePageOCRExtractionRunner.run(retryReq).extraction
+                    extraction = try await SinglePageOCRExtractionRunner.run(
+                        makeSingleRequest(customPrompt: toolReminder)
+                    ).extraction
                 }
 
                 // Guard 2: detect degenerative repetition loops or phantom empty table rows.
-                if config.guardRepetitionLoops, let loop = RepetitionLoopDetector.detect(in: extraction.finalResponse) {
-                    await onRetrying("\(loop.reason); retrying once with anti-loop guard")
-                    let loopGuardText = "CRITICAL: Output each visible item once only. Do not repeat earlier paragraphs/headings and do not invent empty numbered table rows."
-                    let antiLoopPrompt = [baseCustomPrompt, loopGuardText]
-                        .compactMap { $0 }
-                        .joined(separator: "\n")
-                    let retryReq = SinglePageOCRRequest(
-                        imageURL: imageURL,
-                        imageDimensions: imageDimensions,
-                        pageReference: pageReference,
-                        customPrompt: antiLoopPrompt,
-                        preprocessingMode: config.preprocessingMode,
-                        stampSuppressionStrength: config.stampSuppressionStrength,
-                        outputFolderURL: nil,
-                        skipPreprocessing: true,
-                        reportedProcessedDimensions: processedDimensions,
-                        documentRunID: documentRunID,
-                        pageNumber: pageNumber,
-                        totalPages: totalPages,
-                        tileIndex: tileIndex,
-                        reportedImageName: sourceImageName,
-                        reportedImagePath: sourceImagePath
-                    )
-                    let retryExtraction = try await SinglePageOCRExtractionRunner.run(retryReq).extraction
+                extraction = try await applyLoopGuardIfNeeded(
+                    extraction,
+                    baseCustomPrompt: baseCustomPrompt,
+                    config: config,
+                    makeRequest: makeSingleRequest,
+                    onRetrying: onRetrying
+                )
 
-                    if RepetitionLoopDetector.detect(in: retryExtraction.finalResponse) == nil {
-                        return retryExtraction
+                // Guard 3: verify Markdown output retained the text read by getText.
+                if config.guardCompleteness {
+                    let initialCheck = ExtractionCompletenessGuard.check(
+                        rawToolOutputs: extraction.rawToolOutputs,
+                        finalResponse: extraction.finalResponse,
+                        minimumRetentionRatio: config.minimumWordRetentionRatio
+                    )
+                    if !initialCheck.isComplete {
+                        await onRetrying("\(initialCheck.reason ?? "Low word retention"); retrying once for completeness")
+                        let completenessReminder = "CRITICAL: Your previous output omitted text read by getText. Transcribe ALL visible text on this page from top to bottom completely without skipping clauses, paragraphs, or replacing readable text with [illegible]."
+                        let retryPrompt = [baseCustomPrompt, completenessReminder]
+                            .compactMap { $0 }
+                            .joined(separator: "\n")
+
+                        var retryExtraction = try await SinglePageOCRExtractionRunner.run(
+                            makeSingleRequest(customPrompt: retryPrompt)
+                        ).extraction
+                        retryExtraction = try await applyLoopGuardIfNeeded(
+                            retryExtraction,
+                            baseCustomPrompt: retryPrompt,
+                            config: config,
+                            makeRequest: makeSingleRequest,
+                            onRetrying: onRetrying
+                        )
+
+                        let initialWords = ExtractionCompletenessGuard.countContentWords(in: extraction.finalResponse)
+                        let retryWords = ExtractionCompletenessGuard.countContentWords(in: retryExtraction.finalResponse)
+                        let chosen = (retryWords >= initialWords) ? retryExtraction : extraction
+
+                        let finalCheck = ExtractionCompletenessGuard.check(
+                            rawToolOutputs: chosen.rawToolOutputs,
+                            finalResponse: chosen.finalResponse,
+                            minimumRetentionRatio: config.minimumWordRetentionRatio
+                        )
+                        if !finalCheck.isComplete, let reason = finalCheck.reason {
+                            return chosen.withCompletenessWarning(reason)
+                        }
+                        return chosen
                     }
-
-                    // If retry also looped, keep the cleaner trimmed prefix so document.md stays unpolluted.
-                    let trimmedContent = RepetitionLoopDetector.trimDetectedLoop(in: retryExtraction.finalResponse)
-                    return SavedOCRExtraction(
-                        id: retryExtraction.id,
-                        createdAt: retryExtraction.createdAt,
-                        pageReference: retryExtraction.pageReference,
-                        imageName: retryExtraction.imageName,
-                        imagePath: retryExtraction.imagePath,
-                        imageDimensions: retryExtraction.imageDimensions,
-                        preprocessingMode: retryExtraction.preprocessingMode,
-                        processedImageDimensions: retryExtraction.processedImageDimensions,
-                        stampSuppressionStrength: retryExtraction.stampSuppressionStrength,
-                        modelVariant: retryExtraction.modelVariant,
-                        contextSize: retryExtraction.contextSize,
-                        systemPrompt: retryExtraction.systemPrompt,
-                        customPrompt: retryExtraction.customPrompt,
-                        elapsedSeconds: retryExtraction.elapsedSeconds,
-                        usage: retryExtraction.usage,
-                        toolCalls: retryExtraction.toolCalls,
-                        rawToolOutputs: retryExtraction.rawToolOutputs,
-                        finalResponse: trimmedContent,
-                        documentRunID: retryExtraction.documentRunID,
-                        pageNumber: retryExtraction.pageNumber,
-                        totalPages: retryExtraction.totalPages,
-                        tileIndex: retryExtraction.tileIndex,
-                        printedPageLabel: retryExtraction.printedPageLabel
-                    )
                 }
 
                 return extraction
@@ -723,6 +726,79 @@ enum MultipageOCRRunner {
         }
 
         throw lastError ?? SinglePageOCRExtractionError.modelUnavailable("Unknown extraction error")
+    }
+
+    private nonisolated static func applyLoopGuardIfNeeded(
+        _ extraction: SavedOCRExtraction,
+        baseCustomPrompt: String?,
+        config: MultipageOCRConfig,
+        makeRequest: (String?) -> SinglePageOCRRequest,
+        onRetrying: @Sendable (String) async -> Void
+    ) async throws -> SavedOCRExtraction {
+        guard config.guardRepetitionLoops,
+              let loop = RepetitionLoopDetector.detect(in: extraction.finalResponse) else {
+            return extraction
+        }
+
+        await onRetrying("\(loop.reason); retrying once with anti-loop guard")
+        let loopGuardText = "CRITICAL: Output each visible item once only. Do not repeat earlier paragraphs/headings and do not invent empty numbered table rows."
+        let antiLoopPrompt = [baseCustomPrompt, loopGuardText]
+            .compactMap { $0 }
+            .joined(separator: "\n")
+
+        let retryExtraction = try await SinglePageOCRExtractionRunner.run(
+            makeRequest(antiLoopPrompt)
+        ).extraction
+
+        if RepetitionLoopDetector.detect(in: retryExtraction.finalResponse) == nil {
+            return retryExtraction
+        }
+
+        let trimmedContent = RepetitionLoopDetector.trimDetectedLoop(in: retryExtraction.finalResponse)
+        return SavedOCRExtraction(
+            id: retryExtraction.id,
+            createdAt: retryExtraction.createdAt,
+            pageReference: retryExtraction.pageReference,
+            imageName: retryExtraction.imageName,
+            imagePath: retryExtraction.imagePath,
+            imageDimensions: retryExtraction.imageDimensions,
+            preprocessingMode: retryExtraction.preprocessingMode,
+            processedImageDimensions: retryExtraction.processedImageDimensions,
+            stampSuppressionStrength: retryExtraction.stampSuppressionStrength,
+            modelVariant: retryExtraction.modelVariant,
+            contextSize: retryExtraction.contextSize,
+            systemPrompt: retryExtraction.systemPrompt,
+            customPrompt: retryExtraction.customPrompt,
+            elapsedSeconds: retryExtraction.elapsedSeconds,
+            usage: retryExtraction.usage,
+            toolCalls: retryExtraction.toolCalls,
+            rawToolOutputs: retryExtraction.rawToolOutputs,
+            finalResponse: trimmedContent,
+            documentRunID: retryExtraction.documentRunID,
+            pageNumber: retryExtraction.pageNumber,
+            totalPages: retryExtraction.totalPages,
+            tileIndex: retryExtraction.tileIndex,
+            printedPageLabel: retryExtraction.printedPageLabel,
+            completenessWarning: retryExtraction.completenessWarning
+        )
+    }
+
+    private nonisolated static func scopeContinuity(
+        _ continuity: PageContinuityContext?,
+        forImageURL imageURL: URL
+    ) -> PageContinuityContext? {
+        guard let continuity else { return nil }
+        let scoped: PageContinuityContext
+        if let openHeader = continuity.openTableHeader,
+           !PageContinuityExtractor.visuallyBeginsWithContinuationTableRow(
+               imageURL: imageURL,
+               openTableHeader: openHeader
+           ) {
+            scoped = continuity.withoutOpenTableHeader()
+        } else {
+            scoped = continuity
+        }
+        return scoped.isEmpty ? nil : scoped
     }
 
     private nonisolated static func isContextExceeded(_ error: LanguageModelError) -> Bool {

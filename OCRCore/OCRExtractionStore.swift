@@ -64,6 +64,7 @@ struct SavedOCRExtraction: Codable, Identifiable, Sendable {
     let totalPages: Int?
     let tileIndex: Int?
     let printedPageLabel: String?
+    let completenessWarning: String?
 
     init(
         id: UUID,
@@ -88,7 +89,8 @@ struct SavedOCRExtraction: Codable, Identifiable, Sendable {
         pageNumber: Int? = nil,
         totalPages: Int? = nil,
         tileIndex: Int? = nil,
-        printedPageLabel: String? = nil
+        printedPageLabel: String? = nil,
+        completenessWarning: String? = nil
     ) {
         self.id = id
         self.createdAt = createdAt
@@ -113,6 +115,36 @@ struct SavedOCRExtraction: Codable, Identifiable, Sendable {
         self.totalPages = totalPages
         self.tileIndex = tileIndex
         self.printedPageLabel = printedPageLabel
+        self.completenessWarning = completenessWarning
+    }
+
+    nonisolated func withCompletenessWarning(_ warning: String?) -> SavedOCRExtraction {
+        SavedOCRExtraction(
+            id: id,
+            createdAt: createdAt,
+            pageReference: pageReference,
+            imageName: imageName,
+            imagePath: imagePath,
+            imageDimensions: imageDimensions,
+            preprocessingMode: preprocessingMode,
+            processedImageDimensions: processedImageDimensions,
+            stampSuppressionStrength: stampSuppressionStrength,
+            modelVariant: modelVariant,
+            contextSize: contextSize,
+            systemPrompt: systemPrompt,
+            customPrompt: customPrompt,
+            elapsedSeconds: elapsedSeconds,
+            usage: usage,
+            toolCalls: toolCalls,
+            rawToolOutputs: rawToolOutputs,
+            finalResponse: finalResponse,
+            documentRunID: documentRunID,
+            pageNumber: pageNumber,
+            totalPages: totalPages,
+            tileIndex: tileIndex,
+            printedPageLabel: printedPageLabel,
+            completenessWarning: warning
+        )
     }
 }
 
@@ -265,6 +297,12 @@ enum OCRExtractionStore {
         if let totalPages = extraction.totalPages {
             optionalFrontmatter += "\ntotal_pages: \(totalPages)"
         }
+        if let warning = extraction.completenessWarning, !warning.isEmpty {
+            optionalFrontmatter += "\ncompleteness_warning: \"\(escapeYAML(warning))\""
+        }
+        let warningLine = extraction.completenessWarning.flatMap {
+            $0.isEmpty ? nil : "\n- **Completeness Warning:** \($0)"
+        } ?? ""
 
         return """
         ---
@@ -290,7 +328,7 @@ enum OCRExtractionStore {
         - **Source Image:** [\(extraction.imageName)](\(imageURL.absoluteString)) (`\(dimsLine)`)
         - **Pre-processing:** `\(preprocessingLine)` (`\(processedDimsLine)`)
         - **Page / Reference:** `\(pageLine)`
-        - **Model:** `\(extraction.modelVariant)` (\(extraction.usage.totalTokens) / \(extraction.contextSize) tokens, \(String(format: "%.2f", extraction.elapsedSeconds))s)
+        - **Model:** `\(extraction.modelVariant)` (\(extraction.usage.totalTokens) / \(extraction.contextSize) tokens, \(String(format: "%.2f", extraction.elapsedSeconds))s)\(warningLine)
 
         ## Extracted Content
 

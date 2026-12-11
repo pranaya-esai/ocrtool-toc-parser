@@ -20,6 +20,7 @@ struct PageRunRecord: Codable, Identifiable, Sendable {
     var totalTokens: Int?
     var toolCallCount: Int?
     var errorMessage: String?
+    var completenessWarning: String?
     var updatedAt: Date?
 
     var id: Int { pageNumber }
@@ -37,6 +38,7 @@ struct PageRunRecord: Codable, Identifiable, Sendable {
         self.totalTokens = nil
         self.toolCallCount = nil
         self.errorMessage = nil
+        self.completenessWarning = nil
         self.updatedAt = nil
     }
 }

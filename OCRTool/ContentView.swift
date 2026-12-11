@@ -3,11 +3,20 @@ import UniformTypeIdentifiers
 
 struct ContentView: View {
     @State private var viewModel = OCRDiagnosticsViewModel()
+    @State private var chatViewModel = AFMChatViewModel()
+    @State private var workspaceMode: WorkspaceMode = .ocrDiagnostics
     @State private var isShowingInputImporter = false
     @State private var isShowingFolderImporter = false
     @State private var isShowingResumeImporter = false
     @State private var isSystemPromptExpanded = false
     @State private var selectedTab: OutputTab = .finalResponse
+
+    private enum WorkspaceMode: String, CaseIterable, Identifiable {
+        case ocrDiagnostics = "OCR Diagnostics"
+        case afmChat = "AFM Chat"
+
+        var id: Self { self }
+    }
 
     private enum OutputTab: String, CaseIterable, Identifiable {
         case finalResponse = "LLM Response"
@@ -29,13 +38,24 @@ struct ContentView: View {
         VStack(spacing: 0) {
             diagnosticsHeader
             Divider()
-            HSplitView {
-                leftPane
-                    .frame(minWidth: 380, idealWidth: 440, maxHeight: .infinity)
-                    .clipped()
-                rightPane
-                    .frame(minWidth: 480, idealWidth: 580, maxHeight: .infinity)
-                    .clipped()
+            Group {
+                switch workspaceMode {
+                case .ocrDiagnostics:
+                    HSplitView {
+                        leftPane
+                            .frame(minWidth: 380, idealWidth: 440, maxHeight: .infinity)
+                            .clipped()
+                        rightPane
+                            .frame(minWidth: 480, idealWidth: 580, maxHeight: .infinity)
+                            .clipped()
+                    }
+                case .afmChat:
+                    AFMChatView(
+                        chatViewModel: chatViewModel,
+                        diagnostics: viewModel.diagnostics,
+                        isOCRRunning: viewModel.isRunning
+                    )
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -136,6 +156,17 @@ struct ContentView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+
+            Spacer()
+
+            Picker("Workspace", selection: $workspaceMode) {
+                ForEach(WorkspaceMode.allCases) { mode in
+                    Text(mode.rawValue).tag(mode)
+                }
+            }
+            .labelsHidden()
+            .pickerStyle(.segmented)
+            .frame(width: 240)
 
             Spacer()
 
